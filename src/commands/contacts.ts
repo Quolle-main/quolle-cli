@@ -82,9 +82,10 @@ export async function runContacts(ctx: Ctx): Promise<void> {
       if (flag(ctx, "last-name")) body.lastName = flag(ctx, "last-name")!;
       const res = await ctx.client().request<any>({ method: "POST", path: `/v1/contacts/${enc(listId)}`, body });
       if (ctx.json) return printJson(res);
-      if (res?.duplicate) ok(`${c.cyan(email)} was already a contact; now also on this list.`);
+      if (res?.duplicate) ok(`${c.cyan(email)} is already on this list. Nothing changed.`);
       else ok(`Added ${c.cyan(email)}${res?.optInStatus === "pending" ? c.yellow(" (confirmation email sent)") : ""}`);
-      if (res?.warning) info(c.yellow(`! ${res.warning}`));
+      // A likely mistyped address: { code, message, suggestion, confidence }.
+      if (res?.warning) info(c.yellow(`! ${res.warning.message ?? `Did you mean ${res.warning.suggestion}?`}`));
       return;
     }
     case "rm":

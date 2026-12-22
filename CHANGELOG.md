@@ -2,6 +2,11 @@
 
 All notable changes to this package. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.1.1 — 2026-12-22
+
+### Fixed
+- `quolle contacts add` printed `[object Object]` for a likely mistyped address; it now prints the suggestion ("Did you mean bo@gmail.com?"). For an address already on the list it says so and that nothing changed, instead of "now also on this list".
+
 ## 1.1.0 — 2026-12-22
 
 The CLI now covers contacts, campaigns, automations and templates, not just sending and domains.
