@@ -22,3 +22,5 @@ jobs:
       - run: npm install
       - run: npm run build
       - run: node dist/index.js --version
+      # Each command against a local stand-in for the API (test/cli.test.mjs).
+      - run: node --test

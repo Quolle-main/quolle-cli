@@ -19,6 +19,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: node dist/index.js --version
+      - run: node --test
       # npm Trusted Publishing: npm authenticates with this workflow's OIDC
       # token (id-token: write above), so no NPM_TOKEN secret is stored. Set up
       # once per package on npmjs.com → package → Settings → Trusted publisher.
