@@ -71,6 +71,17 @@ test("lists and contacts", async () => {
   assert.match(r.stdout, /Page 2 of 2 · 1 contact/);
 });
 
+test("contacts add reports a duplicate and a typo warning in words", async () => {
+  routes = { "POST /v1/contacts/l1": [200, "application/json", { duplicate: true, contact: { id: "c1", email: "ada@acme.com" } }] };
+  let r = await quolle("contacts", "add", "l1", "ada@acme.com");
+  assert.match(r.stdout, /ada@acme.com is already on this list. Nothing changed./);
+  routes = { "POST /v1/contacts/l1": [201, "application/json", { id: "c2", email: "bo@gamil.com", warning: { code: "possible_typo", message: "Did you mean bo@gmail.com?", suggestion: "bo@gmail.com", confidence: "certain" } }] };
+  r = await quolle("contacts", "add", "l1", "bo@gamil.com");
+  assert.match(r.stdout, /Added bo@gamil.com/);
+  assert.match(r.stdout, /! Did you mean bo@gmail.com\?/);
+  assert.doesNotMatch(r.stdout, /object Object/);
+});
+
 test("contacts import uploads the CSV as multipart, with consent", async () => {
   const csv = "email,first_name\na@acme.com,Ada\n";
   writeFileSync(join(dir, "customers.csv"), csv);
