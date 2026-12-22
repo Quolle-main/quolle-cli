@@ -100,6 +100,70 @@ quolle domains verify dm_abc123       # re-check DNS + verification status
 quolle domains rm dm_abc123
 ```
 
+## Contacts and lists
+
+These, and everything below, need a full-access API key.
+
+```bash
+quolle lists ls
+quolle lists add "Newsletter"
+quolle contacts ls <listId> --page 2 --limit 100
+quolle contacts add <listId> ada@example.com --first-name Ada
+quolle contacts rm <listId> <contactId>
+
+# Import a CSV. --consent says how these people agreed to hear from you, and is
+# required: bought, rented or scraped lists can't be imported.
+quolle contacts import <listId> customers.csv --consent customers --typos fix
+#   consent: signup_form | customers | event | other_opt_in
+#   typos:   skip (default) | fix (gamil.com -> gmail.com) | keep
+```
+
+## Campaigns
+
+```bash
+quolle campaigns ls
+quolle campaigns preview --list <listId> --segment <segmentId>       # how many it would reach
+quolle campaigns test --list <listId> --from news@mail.acme.com \
+  --subject "December news" --html-file news.html --to me@acme.com
+quolle campaigns send --list <listId> --from news@mail.acme.com \
+  --subject "December news" --html-file news.html --schedule 2026-12-28T09:00:00Z
+quolle campaigns get <id>
+quolle campaigns export <id> --filter not_opened --out resend.csv
+quolle campaigns cancel <id>
+quolle campaigns usage
+```
+
+`send` runs the API's pre-send check first (an unverified From domain stops it), shows how many people the campaign will reach, and asks before mailing them. In a script, pass `--yes`; each run uses its own idempotency key, so a retried request can't send the campaign twice.
+
+## Automations and templates
+
+```bash
+quolle automations ls
+quolle automations get <id>
+quolle automations enable <id>        # asks first; turns the automation on
+quolle automations disable <id>       # runs in progress finish
+quolle automations runs <id> --status running
+
+quolle templates ls
+quolle templates push welcome.html --slug welcome --subject "Welcome, {{name}}"   # creates or updates
+quolle templates get welcome --out welcome.html
+quolle templates versions welcome
+quolle templates rm welcome
+```
+
+`templates push` creates the template, or updates it (keeping the previous version) if the slug already exists, so a folder of `.html` files can be kept in sync from CI.
+
+## Suppressions, blocklist, segments, topics
+
+```bash
+quolle suppressions ls --reason bounce
+quolle suppressions add bounced@example.com
+quolle suppressions rm bounced@example.com
+quolle blocklist add competitor.example
+quolle segments ls
+quolle topics ls --all
+```
+
 ## Config
 
 ```bash
@@ -116,6 +180,7 @@ quolle logout                         # remove the stored key
 | `--json` | Print raw JSON instead of formatted output (great for scripting with `jq`). |
 | `--api-key <key>` | Override the API key for one command. |
 | `--base-url <url>` | Override the API base URL. |
+| `--yes` | Skip the confirmation before sending a campaign, enabling an automation or deleting something. Needed when not running in a terminal. |
 | `-h, --help` | Show help. |
 | `-v, --version` | Show version. |
 

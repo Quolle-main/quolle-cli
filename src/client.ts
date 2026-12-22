@@ -2,7 +2,7 @@
 // matching the semantics of the language SDKs (retry 429 except quota limits; retry 5xx /
 // network only for idempotent methods or when an Idempotency-Key is present).
 
-export const VERSION = "1.0.1";
+export const VERSION = "1.1.0";
 
 export class QuolleCliError extends Error {
   statusCode: number;
@@ -21,8 +21,12 @@ export class QuolleCliError extends Error {
 export interface RequestOptions {
   method?: string;
   path: string;
-  query?: Record<string, string | number | undefined>;
+  query?: Record<string, string | number | boolean | undefined>;
   body?: unknown;
+  /** A multipart body (file upload) instead of JSON. */
+  form?: FormData;
+  /** "text" returns the raw body (e.g. CSV) instead of parsed JSON. */
+  responseType?: "json" | "text";
   headers?: Record<string, string>;
   maxRetries?: number;
 }
@@ -51,11 +55,12 @@ export class Client {
           method,
           headers: {
             Authorization: `Bearer ${this.apiKey}`,
-            "Content-Type": "application/json",
+            // A multipart body sets its own Content-Type, boundary included.
+            ...(opts.form ? {} : { "Content-Type": "application/json" }),
             "User-Agent": `quolle-cli/${VERSION}`,
             ...(opts.headers ?? {}),
           },
-          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+          body: opts.form ?? (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
         });
       } catch (err) {
         // Network error — retry if safe.
@@ -68,6 +73,7 @@ export class Client {
       }
 
       const text = await res.text();
+      if (res.ok && opts.responseType === "text") return text as T;
       let data: any = {};
       try {
         data = text ? JSON.parse(text) : {};
@@ -105,7 +111,7 @@ export class Client {
     }
   }
 
-  private buildUrl(path: string, query?: Record<string, string | number | undefined>): string {
+  private buildUrl(path: string, query?: Record<string, string | number | boolean | undefined>): string {
     const u = new URL(this.baseUrl + path);
     if (query) {
       for (const [k, v] of Object.entries(query)) {
