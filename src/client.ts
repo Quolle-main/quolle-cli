@@ -2,7 +2,7 @@
 // matching the semantics of the language SDKs (retry 429 except quota limits; retry 5xx /
 // network only for idempotent methods or when an Idempotency-Key is present).
 
-export const VERSION = "1.1.1";
+export const VERSION = "1.2.0";
 
 export class QuolleCliError extends Error {
   statusCode: number;
@@ -26,7 +26,7 @@ export interface RequestOptions {
   /** A multipart body (file upload) instead of JSON. */
   form?: FormData;
   /** "text" returns the raw body (e.g. CSV) instead of parsed JSON. */
-  responseType?: "json" | "text";
+  responseType?: "json" | "text" | "bytes";
   headers?: Record<string, string>;
   maxRetries?: number;
 }
@@ -72,6 +72,7 @@ export class Client {
         throw new QuolleCliError(`Network error: ${(err as Error).message}`, 0, null);
       }
 
+      if (res.ok && opts.responseType === "bytes") return new Uint8Array(await res.arrayBuffer()) as T;
       const text = await res.text();
       if (res.ok && opts.responseType === "text") return text as T;
       let data: any = {};

@@ -44,7 +44,7 @@ ${c.bold("COMMANDS")}
   contacts ls <listId>    Contacts on a list (also: add, rm, import)
   contacts import <listId> <file.csv> --consent <how>
                           Import a CSV (consent: signup_form, customers, event, other_opt_in)
-  campaigns [ls|get|preview|test|send|cancel|export|usage]
+  campaigns [ls|get|preview|test|send|cancel|resume|export|links|report|usage]
                           Campaigns; send previews and asks before mailing
   automations [ls|get|enable|disable|runs]
   templates [ls|get|push|rm|versions]

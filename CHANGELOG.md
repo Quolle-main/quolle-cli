@@ -2,6 +2,14 @@
 
 All notable changes to this package. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.2.0 — 2026-12-24
+
+### Added
+- `quolle campaigns resume <id>`: send the rest of a held campaign your account stopped part-way (an unpaid or lapsed plan, a plan limit, a sending domain that stopped verifying). Asks first; `--yes` in scripts. A campaign Quolle held says to contact support instead.
+- `ls` and `get` show why a campaign is held, or why a due scheduled one is waiting.
+- `quolle campaigns links <id>`: which links readers clicked. `quolle campaigns report <id> [--format pdf|xlsx] [--tz zone] [--out file]`: download the report, in your time zone by default.
+- `quolle campaigns send|test --template <id>`: take the subject and HTML from a saved template (your own `--subject`/`--html` win), warn about merge tags no contact has, and record the template on the campaign.
+
 ## 1.1.1 — 2026-12-22
 
 ### Fixed
