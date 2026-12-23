@@ -219,3 +219,103 @@ test("API errors keep their code", async () => {
   assert.match(r.stderr, /This API key can only send email/);
   assert.match(r.stderr, /HTTP 403 · restricted_api_key/);
 });
+
+test("campaigns resume sends the rest of a held campaign, after a yes", async () => {
+  routes = {
+    "GET /v1/broadcasts/b1": [200, "application/json", { id: "b1", status: "held", hold: { code: "subscription_past_due", message: "Unpaid", resumable: true } }],
+    "POST /v1/broadcasts/b1/resume": [200, "application/json", { message: "Campaign resumed. 45,000 recipient(s) left to send.", remaining: 45000 }],
+  };
+  let r = await quolle("campaigns", "resume", "b1");
+  assert.notEqual(r.code, 0);
+  assert.deepEqual(seen.map((s) => s.line), ["GET /v1/broadcasts/b1"]);
+
+  r = await quolle("campaigns", "resume", "b1", "--yes");
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(seen.map((s) => s.line), ["GET /v1/broadcasts/b1", "POST /v1/broadcasts/b1/resume"]);
+  assert.match(r.stdout, /45,000 recipient\(s\) left to send/);
+});
+
+test("campaigns resume says what's still in the way, and points a Quolle hold to support", async () => {
+  routes = {
+    "GET /v1/broadcasts/b1": [200, "application/json", { id: "b1", status: "held", hold: { code: "subscription_past_due", message: "Unpaid", resumable: true } }],
+    "POST /v1/broadcasts/b1/resume": [402, "application/json", { error: "Your Campaigns renewal payment didn't go through", code: "subscription_past_due" }],
+  };
+  let r = await quolle("campaigns", "resume", "b1", "--yes");
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /renewal payment didn't go through/);
+
+  routes = { "GET /v1/broadcasts/b2": [200, "application/json", { id: "b2", status: "held", hold: { code: "account_paused", message: "Auto-paused: bounce rate 6.10%", resumable: false } }] };
+  r = await quolle("campaigns", "resume", "b2", "--yes");
+  assert.notEqual(r.code, 0);
+  assert.deepEqual(seen.map((s) => s.line), ["GET /v1/broadcasts/b2"]);
+  assert.match(r.stderr, /support@quolle\.com/);
+});
+
+test("campaigns ls and get say why a campaign is held or waiting", async () => {
+  routes = {
+    "GET /v1/broadcasts": [200, "application/json", { broadcasts: [
+      { id: "b1", subject: "Jan", status: "held", hold: { code: "plan_limit_exceeded", message: "Limit", resumable: true } },
+      { id: "b2", subject: "Feb", status: "scheduled", hold: { code: "subscription_past_due", message: "Unpaid", resumable: false } },
+      { id: "b3", subject: "Mar", status: "held", hold: { code: "account_paused", message: "Bounces", resumable: false } },
+    ] }],
+    "GET /v1/broadcasts/b1": [200, "application/json", { id: "b1", subject: "Jan", status: "held", hold: { code: "plan_limit_exceeded", message: "Monthly limit reached", resumable: true }, sourceTemplate: { id: "t1", name: "Welcome", version: 3 } }],
+  };
+  let r = await quolle("campaigns", "ls");
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /held \(you can resume\)/);
+  assert.match(r.stdout, /scheduled \(waiting\)/);
+  assert.match(r.stdout, /held \(by Quolle\)/);
+  r = await quolle("campaigns", "get", "b1");
+  assert.match(r.stdout, /Held\s+Monthly limit reached/);
+  assert.match(r.stdout, /quolle campaigns resume b1/);
+  assert.match(r.stdout, /Template\s+Welcome v3/);
+});
+
+test("campaigns report writes the file's bytes, in the given time zone", async () => {
+  const pdf = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x00, 0xff, 0x10]);
+  routes = { "GET /v1/broadcasts/b1/report": [200, "application/pdf", pdf.toString("latin1")] };
+  // The stand-in server writes strings as UTF-8; send the raw bytes instead.
+  const write = server.listeners("request")[0];
+  server.removeAllListeners("request");
+  server.on("request", (req, res) => {
+    if (req.url.startsWith("/v1/broadcasts/b1/report")) {
+      seen.push({ line: `${req.method} ${req.url}` });
+      res.writeHead(200, { "content-type": "application/pdf" });
+      return res.end(pdf);
+    }
+    return write(req, res);
+  });
+  try {
+    const out = join(dir, "report.xlsx");
+    const r = await quolle("campaigns", "report", "b1", "--format", "xlsx", "--tz", "Europe/London", "--out", out);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(seen[0].line, "GET /v1/broadcasts/b1/report?format=xlsx&tz=Europe%2FLondon");
+    assert.deepEqual(readFileSync(out), pdf);
+  } finally {
+    server.removeAllListeners("request");
+    server.on("request", write);
+  }
+});
+
+test("campaigns send --template takes the template's subject and HTML, and records it", async () => {
+  routes = {
+    "GET /v1/broadcasts/from-template/t1": [200, "application/json", { templateId: "t1", name: "Welcome", version: 3, draft: false, subject: "Welcome!", html: "<p>Hi {{firstName}}</p>", unknownFields: ["code"] }],
+    "POST /v1/broadcasts/preflight": [200, "application/json", { ok: true, issues: [] }],
+    "POST /v1/broadcasts/preview": [200, "application/json", { recipientCount: 10, sample: [] }],
+    "POST /v1/broadcasts": [200, "application/json", { id: "b9", status: "sending", recipientCount: 10 }],
+  };
+  const r = await quolle("campaigns", "send", "--list", "l1", "--from", "news@mail.acme.com", "--template", "t1", "--yes");
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(seen[0].line, "GET /v1/broadcasts/from-template/t1");
+  assert.deepEqual(seen[1].body, { listId: "l1", from: "news@mail.acme.com", subject: "Welcome!", html: "<p>Hi {{firstName}}</p>" });
+  assert.equal(seen[3].body.templateId, "t1");
+  assert.match(r.stderr + r.stdout, /\{\{code\}\} isn't on your contacts/);
+});
+
+test("campaigns links lists what people clicked", async () => {
+  routes = { "GET /v1/broadcasts/b1/links": [200, "application/json", { links: [{ url: "https://acme.com/loans", label: "Apply for a loan", people: 12, clicks: 15 }], people: 12, clicks: 15, since: null }] };
+  const r = await quolle("campaigns", "links", "b1");
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /Apply for a loan/);
+  assert.match(r.stdout, /acme\.com\/loans/);
+});

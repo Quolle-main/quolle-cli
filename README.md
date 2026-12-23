@@ -127,13 +127,19 @@ quolle campaigns test --list <listId> --from news@mail.acme.com \
   --subject "December news" --html-file news.html --to me@acme.com
 quolle campaigns send --list <listId> --from news@mail.acme.com \
   --subject "December news" --html-file news.html --schedule 2026-12-28T09:00:00Z
+quolle campaigns send --list <listId> --from news@mail.acme.com --template <templateId>   # subject and HTML from a saved template
 quolle campaigns get <id>
+quolle campaigns links <id>                                            # what people clicked
+quolle campaigns report <id> --format xlsx --out december.xlsx         # PDF by default, in your time zone
 quolle campaigns export <id> --filter not_opened --out resend.csv
 quolle campaigns cancel <id>
+quolle campaigns resume <id>                                           # a held campaign your account stopped
 quolle campaigns usage
 ```
 
 `send` runs the API's pre-send check first (an unverified From domain stops it), shows how many people the campaign will reach, and asks before mailing them. In a script, pass `--yes`; each run uses its own idempotency key, so a retried request can't send the campaign twice.
+
+A campaign stopped part-way through is **held**, and `ls` and `get` say why. If your account stopped it (an unpaid or lapsed marketing plan, a plan limit, a sending domain that stopped verifying), deal with that and run `quolle campaigns resume <id>`: the API checks again and sends the rest, or says what's still in the way. A campaign Quolle held (spam complaints, bounces, a failed test batch) needs support to resume; `cancel` skips the rest.
 
 ## Automations and templates
 
