@@ -319,3 +319,188 @@ test("campaigns links lists what people clicked", async () => {
   assert.match(r.stdout, /Apply for a loan/);
   assert.match(r.stdout, /acme\.com\/loans/);
 });
+
+test("send takes cc, bcc, several reply-to addresses, headers and a topic", async () => {
+  routes = { "POST /v1/emails/send": [200, "application/json", { id: "e1" }] };
+  const r = await quolle(
+    "send", "--from", "hi@mail.acme.com", "--to", "ada@acme.com", "--subject", "Hi", "--html", "<p>Hi</p>",
+    "--cc", "a@acme.com", "--cc", "b@acme.com", "--bcc", "audit@acme.com",
+    "--reply-to", "s@acme.com,t@acme.com", "--header", "X-Ref: order-1", "--topic", "t1",
+  );
+  assert.equal(r.code, 0, r.stderr);
+  const b = seen[0].body;
+  assert.deepEqual(b.cc, ["a@acme.com", "b@acme.com"]);
+  assert.equal(b.bcc, "audit@acme.com");
+  assert.deepEqual(b.replyTo, ["s@acme.com", "t@acme.com"]);
+  assert.deepEqual(b.headers, { "X-Ref": "order-1" });
+  assert.equal(b.topicId, "t1");
+
+  const bad = await quolle("send", "--from", "hi@mail.acme.com", "--to", "a@acme.com", "--subject", "x", "--html", "x", "--header", "nocolon");
+  assert.notEqual(bad.code, 0);
+  assert.equal(seen.length, 0);
+});
+
+test("emails reschedule, attachments and share", async () => {
+  routes = {
+    "PATCH /v1/emails/e1": [200, "application/json", { id: "e1", scheduledAt: "2027-01-05T09:00:00.000Z", status: "scheduled" }],
+    "GET /v1/emails/e1/attachments": [200, "application/json", { emailId: "e1", attachments: [{ filename: "invoice.pdf", contentType: "application/pdf", size: 20480 }] }],
+    "POST /v1/emails/e1/share": [200, "application/json", { url: "https://app.quolle.com/s/abc", expiresAt: "2027-01-01T00:00:00.000Z" }],
+  };
+  let r = await quolle("emails", "reschedule", "e1", "2027-01-05T09:00:00Z");
+  assert.deepEqual(seen[0].body, { scheduledAt: "2027-01-05T09:00:00Z" });
+  assert.match(r.stdout, /Moved e1 to 2027-01-05 09:00/);
+  r = await quolle("emails", "attachments", "e1");
+  assert.match(r.stdout, /invoice\.pdf\s+application\/pdf\s+20 KB/);
+  r = await quolle("emails", "share", "e1", "--hours", "4");
+  assert.deepEqual(seen[0].body, { expiresInHours: 4 });
+  assert.match(r.stdout, /https:\/\/app\.quolle\.com\/s\/abc/);
+  r = await quolle("emails", "share", "e1");
+  assert.deepEqual(seen[0].body, {});
+  r = await quolle("emails", "share", "e1", "--hours", "500");
+  assert.notEqual(r.code, 0);
+  assert.equal(seen.length, 0);
+});
+
+test("campaign drafts: save, edit, send after a yes, duplicate, delete", async () => {
+  routes = {
+    "POST /v1/broadcasts/drafts": [201, "application/json", { draft: { id: "d1" } }],
+    "PATCH /v1/broadcasts/d1": [200, "application/json", { draft: { id: "d1" } }],
+    "GET /v1/broadcasts/d1": [200, "application/json", { id: "d1", status: "draft", draft: { listId: "l1", fromAddress: "news@mail.acme.com", subject: "Feb", html: "<p>x</p>", segmentId: "s1" } }],
+    "POST /v1/broadcasts/preview": [200, "application/json", { recipientCount: 120 }],
+    "POST /v1/broadcasts/d1/send": [200, "application/json", { id: "d1", status: "sending", recipientCount: 120 }],
+    "POST /v1/broadcasts/b9/duplicate": [201, "application/json", { draft: { id: "d2" } }],
+    "DELETE /v1/broadcasts/d2": [200, "application/json", { id: "d2", deleted: true }],
+  };
+  let r = await quolle("campaigns", "draft", "--name", "February", "--list", "l1");
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(seen[0].body, { name: "February", listId: "l1" });
+  assert.ok(seen[0].idem?.startsWith("cli-"));
+  assert.match(r.stdout, /Saved draft d1/);
+
+  r = await quolle("campaigns", "edit", "d1", "--subject", "Feb", "--clear", "segment,topic");
+  assert.deepEqual(seen[0].body, { subject: "Feb", segmentId: null, topicId: null });
+
+  r = await quolle("campaigns", "send-draft", "d1");
+  assert.notEqual(r.code, 0);
+  assert.deepEqual(seen.map((s) => s.line), ["GET /v1/broadcasts/d1", "POST /v1/broadcasts/preview"]);
+  assert.deepEqual(seen[1].body, { listId: "l1", segmentId: "s1" });
+
+  r = await quolle("campaigns", "send-draft", "d1", "--yes", "--schedule", "2027-01-05T09:00:00Z");
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(seen[2].line, "POST /v1/broadcasts/d1/send");
+  assert.deepEqual(seen[2].body, { scheduledAt: "2027-01-05T09:00:00Z" });
+  assert.ok(seen[2].idem);
+
+  r = await quolle("campaigns", "duplicate", "b9");
+  assert.match(r.stdout, /new draft — id d2/);
+  r = await quolle("campaigns", "delete", "d2", "--yes");
+  assert.equal(seen[0].line, "DELETE /v1/broadcasts/d2");
+});
+
+test("campaigns send-draft names what an incomplete draft is missing, without sending", async () => {
+  routes = { "GET /v1/broadcasts/d1": [200, "application/json", { id: "d1", status: "draft", draft: { listId: null, fromAddress: "a@b.com", subject: "", html: "" } }] };
+  const r = await quolle("campaigns", "send-draft", "d1", "--yes");
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /no --list, --subject, --html yet/);
+  assert.deepEqual(seen.map((s) => s.line), ["GET /v1/broadcasts/d1"]);
+});
+
+test("account-wide contacts by id or address", async () => {
+  routes = {
+    "GET /v1/contacts": [200, "application/json", { contacts: [{ id: "c1", email: "ada@acme.com" }], has_more: true }],
+    "GET /v1/contacts/ada%40acme.com": [200, "application/json", { contact: { id: "c1", email: "ada@acme.com", firstName: "Ada", lists: [{ id: "l1", name: "Newsletter" }], optedOutOfTopics: [], metadata: { plan: "pro" } } }],
+    "POST /v1/contacts": [201, "application/json", { id: "c2", email: "bo@acme.com" }],
+    "PATCH /v1/contacts/c1": [200, "application/json", { contact: { id: "c1", email: "ada@acme.com" } }],
+    "POST /v1/contacts/c1/lists/l2": [200, "application/json", { contactId: "c1", listId: "l2", added: true }],
+    "DELETE /v1/contacts/c1/lists/l2": [200, "application/json", { contactId: "c1", listId: "l2", removed: true }],
+    "GET /v1/contacts/c1/segments": [200, "application/json", { segments: [{ id: "s1", name: "Pro" }] }],
+    "DELETE /v1/contacts/c1": [200, "application/json", { id: "c1", deleted: true }],
+  };
+  let r = await quolle("contacts", "all", "--email", "acme", "--subscribed", "--limit", "50");
+  assert.equal(seen[0].line, "GET /v1/contacts?email=acme&unsubscribed=false&limit=50");
+  assert.match(r.stdout, /More: --after c1/);
+  r = await quolle("contacts", "get", "ada@acme.com");
+  assert.match(r.stdout, /Lists\s+Newsletter/);
+  assert.match(r.stdout, /plan\s+pro/);
+  r = await quolle("contacts", "new", "bo@acme.com", "--lists", "l1,l2", "--set", "plan=pro", "--set", "seats=3");
+  assert.deepEqual(seen[0].body, { email: "bo@acme.com", listIds: ["l1", "l2"], metadata: { plan: "pro", seats: 3 } });
+  r = await quolle("contacts", "update", "c1", "--phone", "", "--set", "plan=team", "--unset", "trial", "--unsubscribe");
+  assert.deepEqual(seen[0].body, { phone: null, metadata: { plan: "team", trial: null }, unsubscribed: true });
+  r = await quolle("contacts", "join", "c1", "l2");
+  assert.match(r.stdout, /Added to the list/);
+  r = await quolle("contacts", "leave", "c1", "l2");
+  assert.match(r.stdout, /stays in your account/);
+  r = await quolle("contacts", "segments", "c1");
+  assert.match(r.stdout, /Pro/);
+  r = await quolle("contacts", "delete", "c1");
+  assert.notEqual(r.code, 0);
+  assert.equal(seen.length, 0);
+  r = await quolle("contacts", "delete", "c1", "--yes");
+  assert.equal(seen[0].line, "DELETE /v1/contacts/c1");
+});
+
+test("contact fields and imports", async () => {
+  routes = {
+    "GET /v1/contacts/properties": [200, "application/json", { properties: [{ id: "p1", key: "plan", type: "string", description: null }] }],
+    "POST /v1/contacts/properties": [201, "application/json", { property: { id: "p2" } }],
+    "PATCH /v1/contacts/properties/p1": [200, "application/json", { property: { id: "p1" } }],
+    "DELETE /v1/contacts/properties/p1": [200, "application/json", { id: "p1", deleted: true }],
+    "GET /v1/contacts/imports": [200, "application/json", { imports: [{ id: "i1", status: "completed", imported: 40, updated: 2, skipped: 1, createdAt: "2026-12-20T10:00:00Z" }], has_more: false }],
+    "GET /v1/contacts/imports/i1": [200, "application/json", { import: { id: "i1", status: "completed", listId: "l1", imported: 40, updated: 2, duplicates: 0, skipped: 1, summary: { message: "40 imported" } } }],
+  };
+  let r = await quolle("contacts", "fields");
+  assert.match(r.stdout, /plan\s+string/);
+  r = await quolle("contacts", "fields", "add", "renewsOn", "--type", "date", "--description", "Next renewal");
+  assert.deepEqual(seen[0].body, { key: "renewsOn", type: "date", description: "Next renewal" });
+  r = await quolle("contacts", "fields", "add", "x", "--type", "text");
+  assert.notEqual(r.code, 0);
+  r = await quolle("contacts", "fields", "describe", "p1", "");
+  assert.deepEqual(seen[0].body, { description: null });
+  r = await quolle("contacts", "fields", "rm", "p1", "--yes");
+  assert.equal(seen[0].line, "DELETE /v1/contacts/properties/p1");
+  r = await quolle("contacts", "imports", "--limit", "5");
+  assert.equal(seen[0].line, "GET /v1/contacts/imports?limit=5");
+  assert.match(r.stdout, /completed\s+40\s+2\s+1/);
+  r = await quolle("contacts", "imports", "get", "i1");
+  assert.match(r.stdout, /40 imported/);
+});
+
+test("keys, requests, template publish and duplicate, bulk suppressions, domain DNS check", async () => {
+  routes = {
+    "GET /v1/keys": [200, "application/json", { keys: [{ id: "k1", name: "web", preview: "qle_ab…", scope: "sending" }] }],
+    "PATCH /v1/keys/k1": [200, "application/json", { id: "k1", name: "web app (old)" }],
+    "GET /v1/request-logs": [200, "application/json", { data: [{ id: "r1", method: "POST", path: "/v1/emails/send", status: 422, durationMs: 12, errorCode: "validation_error", createdAt: "2026-12-24T10:00:00Z" }], has_more: true }],
+    "GET /v1/request-logs/r1": [200, "application/json", { log: { id: "r1", method: "POST", path: "/v1/emails/send", status: 422, durationMs: 12, errorCode: "validation_error", errorMessage: "subject is required", createdAt: "2026-12-24T10:00:00Z" } }],
+    "GET /v1/templates": [200, "application/json", { templates: [{ id: "t1", slug: "welcome", draft: true }] }],
+    "GET /v1/templates/t1": [200, "application/json", { template: { id: "t1", slug: "welcome", draft: true } }],
+    "POST /v1/templates/t1/publish": [200, "application/json", { template: { id: "t1" } }],
+    "POST /v1/templates/t1/duplicate": [201, "application/json", { template: { id: "t2", slug: "welcome-copy" } }],
+    "POST /v1/suppressions/batch": [201, "application/json", { suppressed: 2, data: [] }],
+    "POST /v1/suppressions/batch/remove": [200, "application/json", { removed: ["a@x.com"], failed: [{ email: "b@x.com", code: "complaint", error: "They marked your mail as spam" }] }],
+    "GET /v1/domains/d1/records": [200, "application/json", { dnsRecords: [{ type: "TXT", name: "x", value: "v=spf1", status: "wrong", found: ["v=spf1 -all"] }], allPublished: false }],
+  };
+  let r = await quolle("keys", "rename", "k1", "web", "app", "(old)");
+  assert.deepEqual(seen[0].body, { name: "web app (old)" });
+  r = await quolle("requests", "--status", "4xx", "--method", "post", "--key", "k1");
+  assert.equal(seen[0].line, "GET /v1/request-logs?status=4xx&method=POST&apiKeyId=k1");
+  assert.match(r.stdout, /POST \/v1\/emails\/send\s+422/);
+  assert.match(r.stdout, /More: --after r1/);
+  r = await quolle("requests", "get", "r1");
+  assert.match(r.stdout, /validation_error: subject is required/);
+  r = await quolle("templates", "publish", "welcome");
+  assert.equal(seen.at(-1).line, "POST /v1/templates/t1/publish");
+  r = await quolle("templates", "duplicate", "welcome");
+  assert.deepEqual(seen.at(-1).body, {});
+  assert.match(r.stdout, /welcome-copy/);
+
+  writeFileSync(join(dir, "addrs.txt"), "a@x.com\nb@x.com\nA@x.com\n");
+  r = await quolle("suppressions", "add", "--file", "addrs.txt", "--yes");
+  assert.deepEqual(seen[0].body, { emails: ["a@x.com", "b@x.com"] });
+  r = await quolle("suppressions", "rm", "a@x.com", "b@x.com", "--yes");
+  assert.equal(seen[0].line, "POST /v1/suppressions/batch/remove");
+  assert.match(r.stderr + r.stdout, /b@x.com\s+They marked your mail as spam/);
+
+  r = await quolle("domains", "records", "d1", "--check");
+  assert.equal(seen[0].line, "GET /v1/domains/d1/records?check=true");
+  assert.match(r.stdout, /wrong\s+v=spf1 -all/);
+});

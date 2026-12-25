@@ -66,6 +66,13 @@ quolle send --from hi@mail.acme.com --to customer@example.com \
 quolle send --from hi@mail.acme.com --to customer@example.com \
   --subject "Your invoice" --html "<p>Attached.</p>" \
   --attach ./invoice.pdf --attach ./terms.pdf
+
+# Copies, several reply-to addresses, your own headers, a topic
+quolle send --from hi@mail.acme.com --to customer@example.com \
+  --cc accounts@example.com --bcc audit@acme.com \
+  --reply-to support@acme.com,billing@acme.com \
+  --header "X-Entity-Ref-ID: order-1042" --topic <topicId> \
+  --subject "Your order" --html-file ./order.html
 ```
 
 | Option | Description |
@@ -77,7 +84,10 @@ quolle send --from hi@mail.acme.com --to customer@example.com \
 | `--text` | Plain-text body. |
 | `--template` | Saved template slug (instead of `--html`). |
 | `--var key=value` | Template variable (repeatable). |
-| `--reply-to` | Reply-To address. |
+| `--cc` / `--bcc` | Copies; repeat or comma-separate. `--to`, `--cc` and `--bcc` together take at most 50. |
+| `--reply-to` | Reply-To address; comma-separate for up to 10. |
+| `--header "Name: value"` | One of your own email headers (repeatable, up to 12). |
+| `--topic` | Skip contacts who opted out of this topic. |
 | `--schedule` | ISO 8601 time to send later. |
 | `--idempotency-key` | Safe-retry key — never sends twice. |
 
@@ -88,6 +98,9 @@ quolle emails list --status delivered --limit 20
 quolle emails list --recipient customer@example.com
 quolle emails get em_abc123
 quolle emails cancel em_abc123        # only while status == scheduled
+quolle emails reschedule em_abc123 2027-01-05T09:00:00Z   # move it instead
+quolle emails attachments em_abc123   # names, types and sizes it carried
+quolle emails share em_abc123 --hours 24   # a view-only link (1-168 hours)
 ```
 
 ## Manage domains
@@ -96,6 +109,7 @@ quolle emails cancel em_abc123        # only while status == scheduled
 quolle domains list
 quolle domains add mail.acme.com      # prints the DNS records to add
 quolle domains records dm_abc123      # show them again anytime
+quolle domains records dm_abc123 --check   # look each one up now: ok, missing or wrong
 quolle domains verify dm_abc123       # re-check DNS + verification status
 quolle domains rm dm_abc123
 ```
@@ -116,6 +130,29 @@ quolle contacts rm <listId> <contactId>
 quolle contacts import <listId> customers.csv --consent customers --typos fix
 #   consent: signup_form | customers | event | other_opt_in
 #   typos:   skip (default) | fix (gamil.com -> gmail.com) | keep
+quolle contacts imports               # each import and what came of it
+quolle contacts imports get <importId>
+```
+
+A contact belongs to your account, once per address; lists group them. These commands take a contact's id or its email address:
+
+```bash
+quolle contacts all --email example.com --limit 100     # every contact; then --after <last id>
+quolle contacts all --list <listId> --unsubscribed
+quolle contacts get ada@example.com                     # its lists, fields and topic opt-outs
+quolle contacts new grace@example.com --lists <listId>,<listId> --set plan=pro
+quolle contacts update ada@example.com --set plan=team --unset trial --phone ""   # "" clears a field
+quolle contacts update ada@example.com --unsubscribe
+quolle contacts join ada@example.com <listId>
+quolle contacts leave ada@example.com <listId>          # stays in your account
+quolle contacts segments ada@example.com                # segments it matches now
+quolle contacts delete ada@example.com                  # off every list; asks first
+
+# Typed fields: once declared, values sent through the API must match the type
+quolle contacts fields
+quolle contacts fields add renewsOn --type date --description "Next renewal"
+quolle contacts fields describe <fieldId> "Date the plan renews"
+quolle contacts fields rm <fieldId>                     # contacts keep their values
 ```
 
 ## Campaigns
@@ -137,6 +174,20 @@ quolle campaigns resume <id>                                           # a held 
 quolle campaigns usage
 ```
 
+### Drafts
+
+```bash
+quolle campaigns draft --name "February promo" --list <listId>   # every field optional
+quolle campaigns edit <id> --from news@mail.acme.com --subject "February offers" --html-file feb.html
+quolle campaigns edit <id> --clear segment,topic                # set fields back to empty
+quolle campaigns get <id>                                       # what's saved so far
+quolle campaigns send-draft <id> --schedule 2027-02-01T09:00:00Z   # counts the audience and asks first
+quolle campaigns duplicate <id>                                 # any campaign, as a new draft
+quolle campaigns delete <id>                                    # drafts only
+```
+
+`send-draft` says what the draft is still missing before it sends anything. `campaigns ls` pages with `--limit` and `--after`.
+
 `send` runs the API's pre-send check first (an unverified From domain stops it), shows how many people the campaign will reach, and asks before mailing them. In a script, pass `--yes`; each run uses its own idempotency key, so a retried request can't send the campaign twice.
 
 A campaign stopped part-way through is **held**, and `ls` and `get` say why. If your account stopped it (an unpaid or lapsed marketing plan, a plan limit, a sending domain that stopped verifying), deal with that and run `quolle campaigns resume <id>`: the API checks again and sends the rest, or says what's still in the way. A campaign Quolle held (spam complaints, bounces, a failed test batch) needs support to resume; `cancel` skips the rest.
@@ -155,6 +206,8 @@ quolle templates push welcome.html --slug welcome --subject "Welcome, {{name}}" 
 quolle templates get welcome --out welcome.html
 quolle templates versions welcome
 quolle templates rm welcome
+quolle templates duplicate welcome --slug welcome-v2   # a draft copy to change safely
+quolle templates publish welcome-v2                    # drafts can't be sent until published
 ```
 
 `templates push` creates the template, or updates it (keeping the previous version) if the slug already exists, so a folder of `.html` files can be kept in sync from CI.
@@ -165,9 +218,21 @@ quolle templates rm welcome
 quolle suppressions ls --reason bounce
 quolle suppressions add bounced@example.com
 quolle suppressions rm bounced@example.com
+quolle suppressions add a@example.com b@example.com    # several at once, or --file addresses.txt
+quolle suppressions rm --file addresses.txt            # says which stayed, and why
 quolle blocklist add competitor.example
 quolle segments ls
 quolle topics ls --all
+```
+
+## API keys and request logs
+
+```bash
+quolle keys ls
+quolle keys rename <keyId> "web app (old)"              # the key itself is unchanged
+quolle requests --status 4xx --limit 50                 # requests made with your keys, last 30 days
+quolle requests --method POST --key <keyId> --after <id>
+quolle requests get <requestId>                         # the error code and message returned
 ```
 
 ## Config

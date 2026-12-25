@@ -1,6 +1,24 @@
+import { readFileSync } from "node:fs";
 import type { Ctx } from "../index.js";
-import { c, ok, printJson, table } from "../output.js";
-import { arg, enc, flag, fmtDate, num, usage } from "./util.js";
+import { c, info, ok, printJson, table, warn } from "../output.js";
+import { arg, confirm, enc, flag, fmtDate, num, usage } from "./util.js";
+
+/** Addresses from the positional args and/or --file (one per line, or comma-separated). */
+function addresses(ctx: Ctx, line: string): string[] {
+  const out = ctx.args.slice(1);
+  const file = flag(ctx, "file");
+  if (file) out.push(...readFileSync(file, "utf8").split(/[\s,;]+/));
+  const list = [...new Set(out.map((s) => s.trim().toLowerCase()).filter((s) => s.includes("@")))];
+  if (!list.length) usage(line);
+  return list;
+}
+
+/** Calls `send` with the addresses 100 at a time, the most the API takes in one call. */
+async function inBatches<T>(list: string[], send: (chunk: string[]) => Promise<T>): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < list.length; i += 100) out.push(await send(list.slice(i, i + 100)));
+  return out;
+}
 
 /** quolle suppressions <ls|add|rm> */
 export async function runSuppressions(ctx: Ctx): Promise<void> {
@@ -26,18 +44,44 @@ export async function runSuppressions(ctx: Ctx): Promise<void> {
       return;
     }
     case "add": {
-      const email = arg(ctx, 1, "quolle suppressions add <email>");
-      const res = await ctx.client().request<any>({ method: "POST", path: "/v1/suppressions", body: { email } });
-      if (ctx.json) return printJson(res);
-      ok(`${c.cyan(email)} won't be mailed.`);
+      const list = addresses(ctx, "quolle suppressions add <email> [email …] [--file addresses.txt]");
+      const client = ctx.client();
+      if (list.length === 1) {
+        const res = await client.request<any>({ method: "POST", path: "/v1/suppressions", body: { email: list[0] } });
+        if (ctx.json) return printJson(res);
+        ok(`${c.cyan(list[0])} won't be mailed.`);
+        return;
+      }
+      if (!(await confirm(ctx, `Suppress ${list.length} addresses?`))) return;
+      const results = await inBatches(list, (emails) =>
+        client.request<any>({ method: "POST", path: "/v1/suppressions/batch", body: { emails } }),
+      );
+      if (ctx.json) return printJson(results);
+      ok(`${results.reduce((n, r) => n + (r?.suppressed ?? 0), 0)} of ${list.length} won't be mailed (the rest were already suppressed).`);
       return;
     }
     case "rm":
     case "remove": {
-      const email = arg(ctx, 1, "quolle suppressions rm <email>");
-      const res = await ctx.client().request<any>({ method: "DELETE", path: `/v1/suppressions/${enc(email)}` });
-      if (ctx.json) return printJson(res);
-      ok(`${c.cyan(email)} can be mailed again.`);
+      const list = addresses(ctx, "quolle suppressions rm <email> [email …] [--file addresses.txt]");
+      const client = ctx.client();
+      if (list.length === 1) {
+        const res = await client.request<any>({ method: "DELETE", path: `/v1/suppressions/${enc(list[0])}` });
+        if (ctx.json) return printJson(res);
+        ok(`${c.cyan(list[0])} can be mailed again.`);
+        return;
+      }
+      if (!(await confirm(ctx, `Remove ${list.length} addresses from your suppression list?`))) return;
+      const results = await inBatches(list, (emails) =>
+        client.request<any>({ method: "POST", path: "/v1/suppressions/batch/remove", body: { emails } }),
+      );
+      if (ctx.json) return printJson(results);
+      const removed = results.flatMap((r) => r?.removed ?? []);
+      const failed = results.flatMap((r) => r?.failed ?? []);
+      ok(`${removed.length} can be mailed again.`);
+      if (failed.length) {
+        warn(`${failed.length} stayed suppressed:`);
+        for (const f of failed) info(`  ${f.email}  ${c.dim(f.error ?? f.code)}`);
+      }
       return;
     }
     default:

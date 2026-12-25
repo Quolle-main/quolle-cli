@@ -5,7 +5,7 @@ import { arg, confirm, enc, flag, fmtDate, required, short, usage } from "./util
 
 const PUSH = "quolle templates push <file.html> --slug <slug> [--name <n>] [--subject <s>] [--text-file <f>] [--layout <slug>] [--draft]";
 
-/** quolle templates <ls|get|push|rm|versions> */
+/** quolle templates <ls|get|push|rm|versions|publish|duplicate> */
 export async function runTemplates(ctx: Ctx): Promise<void> {
   switch (ctx.args[0]) {
     case "ls":
@@ -19,9 +19,10 @@ export async function runTemplates(ctx: Ctx): Promise<void> {
           slug: c.cyan(t.slug),
           name: t.name,
           subject: t.subject,
+          draft: t.draft ? c.yellow("draft") : "",
           updated: fmtDate(t.updatedAt),
         })),
-        ["id", "slug", "name", "subject", "updated"],
+        ["id", "slug", "name", "subject", "draft", "updated"],
       );
       return;
     }
@@ -80,6 +81,26 @@ export async function runTemplates(ctx: Ctx): Promise<void> {
       ok(res?.message ?? "Template deleted.");
       return;
     }
+    case "publish": {
+      const t = await find(ctx, arg(ctx, 1, "quolle templates publish <id|slug>"));
+      const res = await ctx.client().request<any>({ method: "POST", path: `/v1/templates/${enc(t.id)}/publish` });
+      if (ctx.json) return printJson(res);
+      ok(t.draft ? `Published ${c.cyan(t.slug)}: it can be sent now.` : `${c.cyan(t.slug)} was already published.`);
+      return;
+    }
+    case "duplicate":
+    case "copy": {
+      const t = await find(ctx, arg(ctx, 1, "quolle templates duplicate <id|slug> [--slug <new-slug>] [--name <n>]"));
+      const body: Record<string, string> = {};
+      if (flag(ctx, "slug")) body.slug = flag(ctx, "slug")!;
+      if (flag(ctx, "name")) body.name = flag(ctx, "name")!;
+      const res = await ctx.client().request<any>({ method: "POST", path: `/v1/templates/${enc(t.id)}/duplicate`, body });
+      if (ctx.json) return printJson(res);
+      const copy = res?.template ?? {};
+      ok(`Copied ${c.cyan(t.slug)} to ${c.cyan(copy.slug)} (a draft) — id ${c.cyan(copy.id)}`);
+      info(c.dim(`Publish it when it's ready: quolle templates publish ${copy.slug}`));
+      return;
+    }
     case "versions": {
       const ref = arg(ctx, 1, "quolle templates versions <id|slug>");
       const t = await find(ctx, ref);
@@ -97,7 +118,7 @@ export async function runTemplates(ctx: Ctx): Promise<void> {
       return;
     }
     default:
-      usage("quolle templates <ls|get|push|rm|versions>");
+      usage("quolle templates <ls|get|push|rm|versions|publish|duplicate>");
   }
 }
 

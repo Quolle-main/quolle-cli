@@ -2,6 +2,19 @@
 
 All notable changes to this package. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.3.0 — 2026-12-25
+
+### Added
+- `quolle send`: `--cc` and `--bcc` (repeatable), several `--reply-to` addresses (comma-separated, up to 10), `--header "Name: value"` (repeatable, up to 12) and `--topic`.
+- `quolle emails reschedule <id> <iso8601>`, `quolle emails attachments <id>` and `quolle emails share <id> [--hours N]`.
+- Campaign drafts: `quolle campaigns draft`, `edit` (with `--clear` to empty fields), `send-draft` (counts the audience and asks first; says what an incomplete draft is missing), `duplicate` and `delete`. `get` shows a draft's saved content; `ls` pages with `--limit` and `--after`.
+- Account-wide contacts, by id or email address: `quolle contacts all`, `get`, `new`, `update` (`--set`, `--unset`, `--unsubscribe`), `delete`, `join`, `leave` and `segments`. `quolle contacts fields` (typed fields) and `quolle contacts imports` (CSV import history). `contacts ls` takes `--after`.
+- `quolle keys ls` and `quolle keys rename <id> <name>`.
+- `quolle requests [--status 4xx] [--method POST] [--key <id>]` and `quolle requests get <id>`: requests made with your API keys in the last 30 days.
+- `quolle templates publish` and `quolle templates duplicate`; `templates ls` marks drafts.
+- `quolle suppressions add` and `rm` take several addresses, or `--file`, 100 per request.
+- `quolle domains records <id> --check`: each record's DNS status and the value found.
+
 ## 1.2.0 — 2026-12-24
 
 ### Added

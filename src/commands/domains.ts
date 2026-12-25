@@ -1,5 +1,5 @@
 import type { Ctx } from "../index.js";
-import { c, fail, info, ok, printJson, statusColor, table } from "../output.js";
+import { c, fail, info, ok, printJson, statusColor, table, warn } from "../output.js";
 import { question } from "../prompt.js";
 
 function short(id: string): string {
@@ -65,9 +65,19 @@ async function showRecords(ctx: Ctx): Promise<void> {
     fail("Usage: quolle domains records <id>");
     process.exit(1);
   }
-  const res = await ctx.client().request<any>({ path: `/v1/domains/${encodeURIComponent(id)}/records` });
+  const check = ctx.flags.check === true;
+  const res = await ctx.client().request<any>({
+    path: `/v1/domains/${encodeURIComponent(id)}/records`,
+    query: check ? { check: "true" } : undefined,
+  });
   if (ctx.json) return printJson(res);
-  printRecords(res?.dnsRecords ?? []);
+  if (res?.claim) warn(res.claim.message ?? "Another account has this domain. Publish the claim record to take it over.");
+  printRecords(res?.dnsRecords ?? [], check);
+  if (check) {
+    info("");
+    if (res?.allPublished) ok("All records are published.");
+    else info(c.yellow("Some records are missing or wrong. DNS changes can take a while to show up."));
+  }
 }
 
 async function verifyDomain(ctx: Ctx): Promise<void> {
@@ -112,12 +122,21 @@ async function removeDomain(ctx: Ctx): Promise<void> {
   ok(res?.message ?? "Domain removed.");
 }
 
-function printRecords(records: any[]): void {
-  const rows = records.map((r) => ({
-    type: r.type,
-    name: r.name,
-    value: r.priority ? `${r.priority} ${r.value}` : r.value,
-    purpose: c.dim(String(r.purpose ?? "")),
-  }));
-  table(rows, ["type", "name", "value", "purpose"]);
+function printRecords(records: any[], withStatus = false): void {
+  const rows = records.map((r) => {
+    const row: Record<string, string> = {
+      type: r.type,
+      name: r.name,
+      value: r.priority ? `${r.priority} ${r.value}` : r.value,
+      purpose: c.dim(String(r.purpose ?? "")),
+    };
+    if (withStatus) {
+      row.status = r.status === "ok" ? c.green("ok") : r.status === "wrong" ? c.red("wrong") : c.yellow(String(r.status ?? "missing"));
+      if (r.status === "wrong" && r.found) row.found = c.dim(Array.isArray(r.found) ? r.found.join(", ") : String(r.found));
+    }
+    return row;
+  });
+  const columns = ["type", "name", "value", "purpose"];
+  if (withStatus) columns.push("status", ...(rows.some((r) => r.found) ? ["found"] : []));
+  table(rows, columns);
 }
