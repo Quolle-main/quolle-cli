@@ -11,6 +11,8 @@ import { runCampaigns } from "./commands/campaigns.js";
 import { runAutomations } from "./commands/automations.js";
 import { runTemplates } from "./commands/templates.js";
 import { runBlocklist, runSegments, runSuppressions, runTopics } from "./commands/audience.js";
+import { runKeys } from "./commands/keys.js";
+import { runRequests } from "./commands/requests.js";
 
 export interface Flags {
   [key: string]: string | string[] | boolean | undefined;
@@ -34,22 +36,38 @@ ${c.bold("COMMANDS")}
   send                    Send a transactional email
   emails get <id>         Show a single email's status
   emails cancel <id>      Cancel a scheduled email
+  emails reschedule <id> <iso8601>
+                          Move a scheduled email to another time
+  emails attachments <id> What an email carried
+  emails share <id>       A view-only link to the email as sent (--hours 1-168)
   emails list             List recent emails
   domains list            List sending domains
   domains add <domain>    Add a sending domain
-  domains records <id>    Show the DNS records for a domain
+  domains records <id>    Show the DNS records for a domain (--check: look them up now)
   domains verify <id>     Re-check a domain's DNS/verification status
   domains rm <id>         Remove a domain
   lists [ls|add|rm]       Contact lists
   contacts ls <listId>    Contacts on a list (also: add, rm, import)
+  contacts all            Every contact in your account (--email, --list, --after)
+  contacts [get|new|update|delete|join|leave|segments] <id|email>
+                          One contact, by id or address
+  contacts fields [ls|add|describe|rm]
+                          Typed contact fields
+  contacts imports [ls|get]
+                          CSV imports and what came of them
   contacts import <listId> <file.csv> --consent <how>
                           Import a CSV (consent: signup_form, customers, event, other_opt_in)
   campaigns [ls|get|preview|test|send|cancel|resume|export|links|report|usage]
                           Campaigns; send previews and asks before mailing
+  campaigns [draft|edit|send-draft|duplicate|delete]
+                          Save a campaign as a draft, change it, send it later
   automations [ls|get|enable|disable|runs]
-  templates [ls|get|push|rm|versions]
+  templates [ls|get|push|rm|versions|publish|duplicate]
                           push creates or updates a template from an .html file
   suppressions [ls|add|rm]
+                          add and rm take several addresses, or --file
+  keys [ls|rename]        API keys
+  requests [ls|get]       Requests made with your API keys (last 30 days)
   blocklist [ls|add|rm]
   segments ls · topics ls
   login                   Save your API key (${c.dim("qle_…")})
@@ -86,9 +104,11 @@ Set ${c.dim("QUOLLE_API_KEY")} in the environment to use the CLI in CI without $
 function parseArgs(argv: string[]): { positional: string[]; flags: Flags } {
   const positional: string[] = [];
   const flags: Flags = {};
-  // (cc/bcc were listed here but the API has no such fields; they were silently dropped.)
-  const repeatable = new Set(["to", "var", "attach"]);
-  const booleans = new Set(["json", "help", "h", "version", "v", "yes", "y", "draft", "all"]);
+  const repeatable = new Set(["to", "cc", "bcc", "var", "attach", "header", "set", "unset"]);
+  const booleans = new Set([
+    "json", "help", "h", "version", "v", "yes", "y", "draft", "all",
+    "check", "unsubscribe", "unsubscribed", "subscribed",
+  ]);
 
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i];
@@ -203,6 +223,12 @@ async function main() {
         break;
       case "topics":
         await runTopics(ctx);
+        break;
+      case "keys":
+        await runKeys(ctx);
+        break;
+      case "requests":
+        await runRequests(ctx);
         break;
       case "login":
         await runLogin(ctx);

@@ -35,6 +35,28 @@ async function message(ctx: Ctx, line: string): Promise<{ body: Record<string, u
   return { body, templateId: tpl?.templateId };
 }
 
+const DRAFT_FIELDS = "[--name <n>] [--list <id>] [--from <addr>] [--subject <s>] [--html <h> | --html-file <f>] [--reply-to <addr>] [--topic <id>] [--segment <id>] [--template <id|slug>]";
+
+/** A draft's fields from flags. `--clear segment,topic,…` sets those to null. */
+function draftBody(ctx: Ctx): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  const map = [
+    ["name", "name"], ["list", "listId"], ["from", "from"], ["subject", "subject"], ["reply-to", "replyTo"],
+    ["topic", "topicId"], ["segment", "segmentId"], ["template", "templateId"],
+  ] as const;
+  for (const [f, k] of map) {
+    const v = flag(ctx, f);
+    if (v !== undefined) body[k] = v;
+  }
+  if (flag(ctx, "html") !== undefined || flag(ctx, "html-file") !== undefined) body.html = htmlFrom(ctx, DRAFT_FIELDS);
+  const clearable: Record<string, string> = { name: "name", list: "listId", "reply-to": "replyTo", topic: "topicId", segment: "segmentId", template: "templateId" };
+  for (const f of (flag(ctx, "clear") ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
+    if (!clearable[f]) usage(`--clear takes ${Object.keys(clearable).join(", ")}`);
+    body[clearable[f]] = null;
+  }
+  return body;
+}
+
 /** "held", "scheduled", … with why it's held or waiting, for the table. */
 function statusWithHold(b: any): string {
   const s = statusColor(String(b.status ?? ""));
@@ -43,18 +65,21 @@ function statusWithHold(b: any): string {
   return `${s} ${c.dim("(waiting)")}`;
 }
 
-/** quolle campaigns <ls|get|send|test|preview|cancel|resume|export|links|report|usage> */
+/** quolle campaigns <ls|get|send|test|preview|cancel|resume|export|links|report|usage|draft|edit|send-draft|duplicate|delete> */
 export async function runCampaigns(ctx: Ctx): Promise<void> {
   switch (ctx.args[0]) {
     case "ls":
     case "list":
     case undefined: {
-      const res = await ctx.client().request<any>({ path: "/v1/broadcasts" });
+      const res = await ctx.client().request<any>({
+        path: "/v1/broadcasts",
+        query: { limit: flag(ctx, "limit"), after: flag(ctx, "after"), before: flag(ctx, "before") },
+      });
       if (ctx.json) return printJson(res);
       table(
         (res?.broadcasts ?? []).map((b: any) => ({
           id: c.dim(b.id),
-          name: truncate(b.name ?? b.subject, 32),
+          name: truncate(b.name ?? (b.subject || (b.status === "draft" ? "Untitled draft" : "")), 32),
           status: statusWithHold(b),
           recipients: String(b.recipients ?? 0),
           delivered: String(b.delivered ?? 0),
@@ -63,6 +88,8 @@ export async function runCampaigns(ctx: Ctx): Promise<void> {
         })),
         ["id", "name", "status", "recipients", "delivered", "opened", "when"],
       );
+      const last = res?.broadcasts?.[res.broadcasts.length - 1];
+      if (res?.has_more && last) info(c.dim(`\nMore: --after ${last.id}`));
       return;
     }
     case "get":
@@ -92,9 +119,83 @@ export async function runCampaigns(ctx: Ctx): Promise<void> {
           );
         }
       }
+      if (res.draft) {
+        row("List", res.draft.listId ?? c.dim("not set"));
+        if (res.draft.segmentId) row("Segment", res.draft.segmentId);
+        if (res.draft.topicId) row("Topic", res.draft.topicId);
+        row("HTML", res.draft.html ? `${res.draft.html.length} characters` : c.dim("not set"));
+        info(c.dim(`  Send it: quolle campaigns send-draft ${res.id}`));
+        return;
+      }
       for (const [k, v] of Object.entries(res.stats ?? {})) {
         if (typeof v === "number" || typeof v === "string") row(k, String(v));
       }
+      return;
+    }
+    case "draft": {
+      // Every field optional: fill the rest in later with `campaigns edit`.
+      const res = await ctx.client().request<any>({
+        method: "POST",
+        path: "/v1/broadcasts/drafts",
+        body: draftBody(ctx),
+        headers: { "Idempotency-Key": flag(ctx, "idempotency-key") ?? `cli-${randomUUID()}` },
+      });
+      if (ctx.json) return printJson(res);
+      ok(`Saved draft ${c.cyan(res.draft.id)}`);
+      info(c.dim(`Change it with quolle campaigns edit ${res.draft.id} …, send it with quolle campaigns send-draft ${res.draft.id}`));
+      return;
+    }
+    case "edit": {
+      const id = arg(ctx, 1, `quolle campaigns edit <id> ${DRAFT_FIELDS} [--clear segment,topic,…]`);
+      const body = draftBody(ctx);
+      if (!Object.keys(body).length) usage(`quolle campaigns edit <id> ${DRAFT_FIELDS} [--clear segment,topic,…]`);
+      const res = await ctx.client().request<any>({ method: "PATCH", path: `/v1/broadcasts/${enc(id)}`, body });
+      if (ctx.json) return printJson(res);
+      ok(`Updated draft ${c.cyan(short(id))}: ${Object.keys(body).join(", ")}`);
+      return;
+    }
+    case "send-draft": {
+      const id = arg(ctx, 1, "quolle campaigns send-draft <id> [--schedule <iso>] [--yes]");
+      const client = ctx.client();
+      const cur = await client.request<any>({ path: `/v1/broadcasts/${enc(id)}` });
+      const d = cur?.draft;
+      if (cur?.status !== "draft" || !d) usage(`Campaign ${short(id)} is ${cur?.status ?? "not found"}, not a draft.`);
+      const missing = [!d.listId && "--list", !d.fromAddress && "--from", !d.subject && "--subject", !d.html && "--html"].filter(Boolean);
+      if (missing.length) usage(`The draft has no ${missing.join(", ")} yet. Add it with quolle campaigns edit ${short(id)} ${missing.join(" … ")} …`);
+      const audience = await client.request<any>({
+        method: "POST",
+        path: "/v1/broadcasts/preview",
+        body: { listId: d.listId, ...(d.topicId ? { topicId: d.topicId } : {}), ...(d.segmentId ? { segmentId: d.segmentId } : {}) },
+      });
+      const schedule = flag(ctx, "schedule");
+      if (!(await confirm(ctx, `Send "${d.subject}" to ${audience.recipientCount} people ${schedule ? `at ${schedule}` : "now"}?`))) return;
+      // The API runs the same checks as campaigns send, and refuses with what's wrong.
+      const res = await client.request<any>({
+        method: "POST",
+        path: `/v1/broadcasts/${enc(id)}/send`,
+        body: schedule ? { scheduledAt: schedule } : {},
+        headers: { "Idempotency-Key": flag(ctx, "idempotency-key") ?? `cli-${randomUUID()}` },
+      });
+      if (ctx.json) return printJson(res);
+      if (res.status === "scheduled") ok(`Scheduled ${c.cyan(res.id)} for ${res.scheduledAt} (about ${res.estimatedRecipients} recipients)`);
+      else ok(`Sending ${c.cyan(res.id)} to ${res.recipientCount} recipients`);
+      return;
+    }
+    case "duplicate":
+    case "copy": {
+      const id = arg(ctx, 1, "quolle campaigns duplicate <id>");
+      const res = await ctx.client().request<any>({ method: "POST", path: `/v1/broadcasts/${enc(id)}/duplicate` });
+      if (ctx.json) return printJson(res);
+      ok(`Copied to a new draft — id ${c.cyan(res.draft.id)}`);
+      return;
+    }
+    case "delete":
+    case "rm": {
+      const id = arg(ctx, 1, "quolle campaigns delete <draft-id> [--yes]");
+      if (!(await confirm(ctx, `Delete draft ${c.cyan(short(id))}?`))) return;
+      const res = await ctx.client().request<any>({ method: "DELETE", path: `/v1/broadcasts/${enc(id)}` });
+      if (ctx.json) return printJson(res);
+      ok("Draft deleted.");
       return;
     }
     case "preview": {
@@ -236,6 +337,6 @@ export async function runCampaigns(ctx: Ctx): Promise<void> {
       return;
     }
     default:
-      usage("quolle campaigns <ls|get|preview|test|send|cancel|resume|export|links|report|usage>");
+      usage("quolle campaigns <ls|get|preview|test|send|cancel|resume|export|links|report|usage|draft|edit|send-draft|duplicate|delete>");
   }
 }

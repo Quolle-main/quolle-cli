@@ -7,6 +7,12 @@ function str(v: unknown): string | undefined {
   return typeof v === "string" ? v : undefined;
 }
 
+/** A repeatable flag, each value also comma-separated. */
+function list(v: unknown): string[] {
+  const vals = Array.isArray(v) ? v : typeof v === "string" ? [v] : [];
+  return vals.flatMap((s) => s.split(",")).map((s) => s.trim()).filter(Boolean);
+}
+
 // Minimal extension → MIME map (the CLI is dependency-free). Unknown → octet-stream.
 const MIME: Record<string, string> = {
   ".pdf": "application/pdf",
@@ -67,7 +73,23 @@ export async function runSend(ctx: Ctx): Promise<void> {
   const template = str(f.template);
   const subject = str(f.subject);
   const text = str(f.text);
-  const replyTo = str(f["reply-to"]);
+  const replyTo = list(f["reply-to"]);
+  const cc = list(f.cc);
+  const bcc = list(f.bcc);
+  const topicId = str(f.topic);
+  if (to.length + cc.length + bcc.length > 50) return usage("--to, --cc and --bcc together take at most 50 addresses");
+
+  // Headers: --header "Name: value" (repeatable).
+  let headers: Record<string, string> | undefined;
+  const headerFlag = f.header;
+  if (headerFlag) {
+    headers = {};
+    for (const h of Array.isArray(headerFlag) ? headerFlag : [headerFlag as string]) {
+      const colon = h.indexOf(":");
+      if (colon < 1) return usage(`--header must be "Name: value" (got "${h}")`);
+      headers[h.slice(0, colon).trim()] = h.slice(colon + 1).trim();
+    }
+  }
   const scheduledAt = str(f.schedule) ?? str(f["scheduled-at"]);
   const idempotencyKey = str(f["idempotency-key"]);
   const type = str(f.type);
@@ -113,7 +135,11 @@ export async function runSend(ctx: Ctx): Promise<void> {
   if (text) payload.text = text;
   if (template) payload.template = template;
   if (variables) payload.variables = variables;
-  if (replyTo) payload.replyTo = replyTo;
+  if (cc.length) payload.cc = cc.length === 1 ? cc[0] : cc;
+  if (bcc.length) payload.bcc = bcc.length === 1 ? bcc[0] : bcc;
+  if (replyTo.length) payload.replyTo = replyTo.length === 1 ? replyTo[0] : replyTo;
+  if (headers) payload.headers = headers;
+  if (topicId) payload.topicId = topicId;
   if (scheduledAt) payload.scheduledAt = scheduledAt;
   if (attachments) payload.attachments = attachments;
   if (type) payload.type = type;
@@ -151,7 +177,11 @@ function usage(msg: string): never {
   info("  --text <text>            Plain-text body");
   info("  --template <slug>        Saved template slug (instead of --html)");
   info("  --var key=value          Template variable (repeatable)");
-  info("  --reply-to <addr>        Reply-To address");
+  info("  --cc <addr>              Copy; repeat or comma-separate  (to + cc + bcc: 50 at most)");
+  info("  --bcc <addr>             Blind copy; repeat or comma-separate");
+  info("  --reply-to <addr>        Reply-To address; comma-separate for up to 10");
+  info("  --header \"Name: value\"   Your own email header (repeatable, up to 12)");
+  info("  --topic <id>             Skip contacts who opted out of this topic");
   info("  --attach <path>          Attach a file (repeatable; up to 20, 10 MB total)");
   info("  --schedule <iso8601>     Send later, e.g. 2026-12-25T09:00:00Z");
   info("  --type <stream>          transactional (default) or marketing (adds unsubscribe headers)");

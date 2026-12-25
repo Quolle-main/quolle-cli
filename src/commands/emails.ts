@@ -26,8 +26,14 @@ export async function runEmails(ctx: Ctx): Promise<void> {
     case "list":
     case "ls":
       return listEmails(ctx);
+    case "reschedule":
+      return rescheduleEmail(ctx);
+    case "attachments":
+      return emailAttachments(ctx);
+    case "share":
+      return shareEmail(ctx);
     default:
-      fail("Usage: quolle emails <get|cancel|list> [id]");
+      fail("Usage: quolle emails <get|cancel|reschedule|attachments|share|list> [id]");
       process.exit(1);
   }
 }
@@ -66,6 +72,66 @@ async function cancelEmail(ctx: Ctx): Promise<void> {
     .request<any>({ method: "DELETE", path: `/v1/emails/${encodeURIComponent(id)}/cancel` });
   if (ctx.json) return printJson(res);
   ok(`Cancelled scheduled email ${c.cyan(short(id))}.`);
+}
+
+async function rescheduleEmail(ctx: Ctx): Promise<void> {
+  const id = ctx.args[1];
+  const when = ctx.args[2] ?? (typeof ctx.flags.schedule === "string" ? ctx.flags.schedule : undefined);
+  if (!id || !when) {
+    fail("Usage: quolle emails reschedule <id> <iso8601>   e.g. 2027-01-05T09:00:00Z");
+    process.exit(1);
+  }
+  const res = await ctx
+    .client()
+    .request<any>({ method: "PATCH", path: `/v1/emails/${encodeURIComponent(id)}`, body: { scheduledAt: when } });
+  if (ctx.json) return printJson(res);
+  ok(`Moved ${c.cyan(short(id))} to ${c.cyan(fmtDate(res?.scheduledAt ?? when))} UTC.`);
+}
+
+async function emailAttachments(ctx: Ctx): Promise<void> {
+  const id = ctx.args[1];
+  if (!id) {
+    fail("Usage: quolle emails attachments <id>");
+    process.exit(1);
+  }
+  const res = await ctx.client().request<any>({ path: `/v1/emails/${encodeURIComponent(id)}/attachments` });
+  if (ctx.json) return printJson(res);
+  const files: any[] = res?.attachments ?? [];
+  if (!files.length) {
+    info(c.dim("This email had no attachments."));
+    return;
+  }
+  table(
+    files.map((a) => ({
+      file: a.filename,
+      type: a.contentType ?? "—",
+      size: a.size != null ? `${Math.max(1, Math.round(a.size / 1024))} KB` : a.path ? c.dim("linked") : "—",
+      inline: a.contentId ? "yes" : "",
+    })),
+    ["file", "type", "size", "inline"],
+  );
+  info(c.dim("\nQuolle keeps the record of what was attached, not the files."));
+}
+
+async function shareEmail(ctx: Ctx): Promise<void> {
+  const id = ctx.args[1];
+  if (!id) {
+    fail("Usage: quolle emails share <id> [--hours 1-168]");
+    process.exit(1);
+  }
+  const hours = typeof ctx.flags.hours === "string" ? Number(ctx.flags.hours) : undefined;
+  if (hours !== undefined && !(Number.isInteger(hours) && hours >= 1 && hours <= 168)) {
+    fail("--hours must be a whole number from 1 to 168");
+    process.exit(1);
+  }
+  const res = await ctx.client().request<any>({
+    method: "POST",
+    path: `/v1/emails/${encodeURIComponent(id)}/share`,
+    body: hours ? { expiresInHours: hours } : {},
+  });
+  if (ctx.json) return printJson(res);
+  ok(res.url);
+  info(c.dim(`Anyone with the link can view this email until ${fmtDate(res.expiresAt)} UTC. It can't be withdrawn early.`));
 }
 
 async function listEmails(ctx: Ctx): Promise<void> {
