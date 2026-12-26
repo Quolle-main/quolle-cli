@@ -13,6 +13,7 @@ import { runTemplates } from "./commands/templates.js";
 import { runBlocklist, runSegments, runSuppressions, runTopics } from "./commands/audience.js";
 import { runKeys } from "./commands/keys.js";
 import { runRequests } from "./commands/requests.js";
+import { runOffers, runPurchases } from "./commands/commerce.js";
 
 export interface Flags {
   [key: string]: string | string[] | boolean | undefined;
@@ -61,6 +62,10 @@ ${c.bold("COMMANDS")}
                           Campaigns; send previews and asks before mailing
   campaigns [draft|edit|send-draft|duplicate|delete]
                           Save a campaign as a draft, change it, send it later
+  offers [ls|get|new|edit|withdraw|restore|upload|codes|check|redeem]
+                          Coupon offers: a code for every campaign recipient
+  purchases [ls|get|add|refund]
+                          Orders, and which campaign earned each
   automations [ls|get|enable|disable|runs]
   templates [ls|get|push|rm|versions|publish|duplicate]
                           push creates or updates a template from an .html file
@@ -96,6 +101,8 @@ ${c.bold("EXAMPLES")}
   quolle campaigns send --list <listId> --from news@mail.acme.com \\
     --subject "December news" --html-file ./news.html --schedule 2026-12-28T09:00:00Z
   quolle campaigns export <id> --filter not_opened --out resend.csv
+  quolle offers new --name "Christmas gift" --kind generated --prefix XMAS
+  quolle purchases add --order 1001 --amount 15000 --email ada@example.com --code XMAS-7KQ2MP4D
 
 Set ${c.dim("QUOLLE_API_KEY")} in the environment to use the CLI in CI without ${c.dim("login")}.
 `;
@@ -223,6 +230,12 @@ async function main() {
         break;
       case "topics":
         await runTopics(ctx);
+        break;
+      case "offers":
+        await runOffers(ctx);
+        break;
+      case "purchases":
+        await runPurchases(ctx);
         break;
       case "keys":
         await runKeys(ctx);
