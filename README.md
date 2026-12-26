@@ -192,6 +192,36 @@ quolle campaigns delete <id>                                    # drafts only
 
 A campaign stopped part-way through is **held**, and `ls` and `get` say why. If your account stopped it (an unpaid or lapsed marketing plan, a plan limit, a sending domain that stopped verifying), deal with that and run `quolle campaigns resume <id>`: the API checks again and sends the rest, or says what's still in the way. A campaign Quolle held (spam complaints, bounces, a failed test batch) needs support to resume; `cancel` skips the rest.
 
+## Offers and purchases
+
+Give everyone in a campaign their own coupon code, record orders, and see what each campaign earned.
+
+```bash
+# Quolle makes a unique code per recipient (XMAS-7KQ2MP4D), or hand out your own
+quolle offers new --name "Christmas gift" --kind generated --prefix XMAS \
+  --description "15% off your next order" --expires 2026-12-31T23:59:59+01:00
+quolle offers new --name "Free delivery" --kind uploaded --codes-file codes.txt
+quolle offers upload <offerId> more-codes.csv      # one per line or comma-separated
+quolle offers ls                                    # given, used and left for each
+quolle offers codes <offerId> --status available
+
+# Send it: each email shows the recipient's code where the message has {{offerCode}}
+quolle campaigns send --list <listId> --from news@mail.acme.com --subject "A gift for you" \
+  --html "<p>Your code: {{offerCode}}</p>" --offer <offerId>
+
+# At a till or in a script
+quolle offers check XMAS-7KQ2MP4D                   # exits 1 when it can't be used
+quolle offers redeem XMAS-7KQ2MP4D --order 1001
+
+# Orders: credited to the campaign whose code was used, else the last campaign clicked in the 7 days before
+quolle purchases add --order 1001 --amount 15000 --email ada@example.com --code XMAS-7KQ2MP4D
+quolle purchases ls --campaign <campaignId>
+quolle purchases refund 1001
+quolle campaigns get <campaignId>                   # shows the offer and revenue
+```
+
+`quolle offers withdraw <id>` stops an offer's codes working; `restore` brings them back.
+
 ## Automations and templates
 
 ```bash

@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import type { Ctx } from "../index.js";
 import { c, info, ok, printJson, statusColor, table, warn } from "../output.js";
 import { arg, confirm, enc, flag, fmtDate, htmlFrom, required, row, short, truncate, usage } from "./util.js";
+import { money } from "./commerce.js";
 
-const SEND = "quolle campaigns send --list <id> --from <addr> (--subject <s> (--html <h> | --html-file <f>) | --template <id>) [--segment <id>] [--topic <id>] [--name <n>] [--reply-to <addr>] [--schedule <iso>] [--yes]";
+const SEND = "quolle campaigns send --list <id> --from <addr> (--subject <s> (--html <h> | --html-file <f>) | --template <id>) [--segment <id>] [--topic <id>] [--offer <id>] [--name <n>] [--reply-to <addr>] [--schedule <iso>] [--yes]";
 
 /**
  * The message, from flags, or from a saved template (--template) for whatever
@@ -28,28 +29,31 @@ async function message(ctx: Ctx, line: string): Promise<{ body: Record<string, u
     subject: flag(ctx, "subject") ?? tpl?.subject ?? required(ctx, "subject", line),
     html: ownHtml || !tpl ? htmlFrom(ctx, line) : tpl.html,
   };
-  for (const [f, k] of [["name", "name"], ["reply-to", "replyTo"], ["topic", "topicId"], ["segment", "segmentId"]] as const) {
+  for (const [f, k] of [["name", "name"], ["reply-to", "replyTo"], ["topic", "topicId"], ["segment", "segmentId"], ["offer", "offerId"]] as const) {
     const v = flag(ctx, f);
     if (v) body[k] = v;
+  }
+  if (body.offerId && !/\{\{\s*offerCode\s*\}\}/.test(String(body.html))) {
+    warn("The message has no {{offerCode}}: recipients get a code but won't see it.");
   }
   return { body, templateId: tpl?.templateId };
 }
 
-const DRAFT_FIELDS = "[--name <n>] [--list <id>] [--from <addr>] [--subject <s>] [--html <h> | --html-file <f>] [--reply-to <addr>] [--topic <id>] [--segment <id>] [--template <id|slug>]";
+const DRAFT_FIELDS = "[--name <n>] [--list <id>] [--from <addr>] [--subject <s>] [--html <h> | --html-file <f>] [--reply-to <addr>] [--topic <id>] [--segment <id>] [--offer <id>] [--template <id|slug>]";
 
 /** A draft's fields from flags. `--clear segment,topic,…` sets those to null. */
 function draftBody(ctx: Ctx): Record<string, unknown> {
   const body: Record<string, unknown> = {};
   const map = [
     ["name", "name"], ["list", "listId"], ["from", "from"], ["subject", "subject"], ["reply-to", "replyTo"],
-    ["topic", "topicId"], ["segment", "segmentId"], ["template", "templateId"],
+    ["topic", "topicId"], ["segment", "segmentId"], ["template", "templateId"], ["offer", "offerId"],
   ] as const;
   for (const [f, k] of map) {
     const v = flag(ctx, f);
     if (v !== undefined) body[k] = v;
   }
   if (flag(ctx, "html") !== undefined || flag(ctx, "html-file") !== undefined) body.html = htmlFrom(ctx, DRAFT_FIELDS);
-  const clearable: Record<string, string> = { name: "name", list: "listId", "reply-to": "replyTo", topic: "topicId", segment: "segmentId", template: "templateId" };
+  const clearable: Record<string, string> = { name: "name", list: "listId", "reply-to": "replyTo", topic: "topicId", segment: "segmentId", template: "templateId", offer: "offerId" };
   for (const f of (flag(ctx, "clear") ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
     if (!clearable[f]) usage(`--clear takes ${Object.keys(clearable).join(", ")}`);
     body[clearable[f]] = null;
@@ -123,12 +127,20 @@ export async function runCampaigns(ctx: Ctx): Promise<void> {
         row("List", res.draft.listId ?? c.dim("not set"));
         if (res.draft.segmentId) row("Segment", res.draft.segmentId);
         if (res.draft.topicId) row("Topic", res.draft.topicId);
+        if (res.draft.offerId) row("Offer", res.offer?.name ?? res.draft.offerId);
         row("HTML", res.draft.html ? `${res.draft.html.length} characters` : c.dim("not set"));
         info(c.dim(`  Send it: quolle campaigns send-draft ${res.id}`));
         return;
       }
       for (const [k, v] of Object.entries(res.stats ?? {})) {
         if (typeof v === "number" || typeof v === "string") row(k, String(v));
+      }
+      if (res.offer) row("Offer", `${res.offer.name}${res.offer.description ? c.dim(` · ${res.offer.description}`) : ""}`);
+      if (res.revenue) {
+        const r = res.revenue;
+        const earned = r.revenue?.length ? r.revenue.map((x: any) => money(x.amount, x.currency)).join(" + ") : "nothing yet";
+        row("Revenue", `${earned}${c.dim(` · ${r.purchases} order${r.purchases === 1 ? "" : "s"}, ${r.buyers} buyer${r.buyers === 1 ? "" : "s"}, ${r.conversionRate}% of delivered`)}`);
+        if (r.purchases) info(c.dim(`  ${r.byCode} by code, ${r.byClick} by a click in the ${r.windowDays} days before${r.refunded ? `, ${r.refunded} refunded` : ""}. quolle purchases ls --campaign ${res.id}`));
       }
       return;
     }

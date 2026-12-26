@@ -2,6 +2,13 @@
 
 All notable changes to this package. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.4.0 — 2026-12-26
+
+### Added
+- `quolle offers ls|get|new|edit|withdraw|restore|upload|codes|check|redeem`: coupon offers that give every campaign recipient their own code. `new --codes-file` and `upload` read one code per line or comma-separated, and send files over 10,000 codes in batches. `check` exits 1 when a code can't be used.
+- `quolle purchases ls|get|add|refund`: record orders and see which campaign earned each.
+- `--offer <id>` on `campaigns send`, `test`, `draft` and `edit` (`--clear offer` removes it), with a warning when the message has no `{{offerCode}}`. `campaigns get` shows the offer and the revenue.
+
 ## 1.3.0 — 2026-12-25
 
 ### Added

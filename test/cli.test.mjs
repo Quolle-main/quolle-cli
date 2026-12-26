@@ -504,3 +504,109 @@ test("keys, requests, template publish and duplicate, bulk suppressions, domain 
   assert.equal(seen[0].line, "GET /v1/domains/d1/records?check=true");
   assert.match(r.stdout, /wrong\s+v=spf1 -all/);
 });
+
+test("offers: list, create with a codes file, upload, check, redeem after a yes, withdraw", async () => {
+  const offer = { id: "of_1", name: "Free delivery", description: null, kind: "uploaded", prefix: null, expiresAt: null, archived: false, codes: { total: 3, assigned: 1, redeemed: 1, available: 2 } };
+  routes = {
+    "GET /v1/offers": [200, "application/json", { data: [offer, { ...offer, id: "of_2", name: "Xmas", kind: "generated", codes: { total: 0, assigned: 0, redeemed: 0, available: null } }] }],
+    "POST /v1/offers": [201, "application/json", { offer, upload: { added: 2, duplicates: 1, invalid: [] } }],
+    "POST /v1/offers/of_1/codes": [200, "application/json", { upload: { added: 1, duplicates: 0, invalid: ["!"] }, offer }],
+    "GET /v1/offers/codes/SHIP-1": [200, "application/json", { code: { code: "SHIP-1", valid: false, reason: "redeemed", orderId: "1001", email: "ada@acme.com", offer: { id: "of_1", name: "Free delivery", description: null, expiresAt: null } } }],
+    "POST /v1/offers/codes/SHIP-2/redeem": [200, "application/json", { code: { code: "SHIP-2", valid: false, reason: "redeemed", orderId: "1002", offer: {} } }],
+    "PATCH /v1/offers/of_1": [200, "application/json", { offer: { ...offer, archived: true } }],
+  };
+  let r = await quolle("offers", "ls", "--all");
+  assert.equal(seen[0].line, "GET /v1/offers?includeArchived=true");
+  assert.match(r.stdout, /Free delivery\s+your codes\s+1\s+1\s+2/);
+  assert.match(r.stdout, /Xmas\s+Quolle codes\s+0\s+0\s+unlimited/);
+
+  writeFileSync(join(dir, "codes.csv"), "code\nSHIP-1\nSHIP-2\r\nSHIP-2\n\nSHIP-3\n");
+  r = await quolle("offers", "new", "--name", "Free delivery", "--kind", "uploaded", "--codes-file", "codes.csv", "--expires", "2026-12-31T23:59:59Z");
+  assert.deepEqual(seen[0].body, { name: "Free delivery", kind: "uploaded", expiresAt: "2026-12-31T23:59:59Z", codes: ["SHIP-1", "SHIP-2", "SHIP-3"] });
+  assert.match(r.stdout, /Created offer of_1/);
+  assert.match(r.stdout, /Added 2 codes/);
+  assert.match(r.stderr, /1 were already in your account/);
+
+  r = await quolle("offers", "new", "--name", "X", "--kind", "generated", "--codes-file", "codes.csv");
+  assert.equal(r.code, 1);
+  assert.equal(seen.length, 0);
+
+  writeFileSync(join(dir, "more.txt"), "SHIP-4, !");
+  r = await quolle("offers", "upload", "of_1", "more.txt");
+  assert.deepEqual(seen[0].body, { codes: ["SHIP-4", "!"] });
+  assert.match(r.stdout, /Added 1 code\b/);
+  assert.match(r.stderr, /Not usable.*!/);
+
+  r = await quolle("offers", "check", "SHIP-1");
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /SHIP-1 can't be used: already used on order 1001/);
+
+  r = await quolle("offers", "redeem", "SHIP-2", "--order", "1002");
+  assert.equal(r.code, 1);
+  assert.equal(seen.length, 0, "not without --yes when not interactive");
+  r = await quolle("offers", "redeem", "SHIP-2", "--order", "1002", "--yes");
+  assert.deepEqual(seen[0].body, { orderId: "1002" });
+  assert.match(r.stdout, /SHIP-2 marked used \(order 1002\)/);
+
+  r = await quolle("offers", "withdraw", "of_1", "--yes");
+  assert.deepEqual(seen[0].body, { archived: true });
+  assert.match(r.stdout, /Offer withdrawn/);
+
+  r = await quolle("offers", "edit", "of_1", "--name", "Free shipping", "--clear", "expires");
+  assert.deepEqual(seen[0].body, { name: "Free shipping", expiresAt: null });
+});
+
+test("purchases: add, a repeat, list, refund after a yes", async () => {
+  const p = { id: "p1", orderId: "1001", email: "ada@acme.com", amount: 15000, currency: "NGN", source: "api", occurredAt: "2026-12-26T10:00:00Z", refundedAt: null, campaignId: "bc_1234567890", attributedBy: "code" };
+  routes = {
+    "POST /v1/purchases": [201, "application/json", { purchase: p, duplicate: false }],
+    "GET /v1/purchases": [200, "application/json", { data: [p], has_more: true }],
+    "POST /v1/purchases/1001/refund": [200, "application/json", { purchase: { ...p, refundedAt: "2026-12-26T11:00:00Z" } }],
+  };
+  let r = await quolle("purchases", "add", "--order", "1001", "--amount", "15,000", "--email", "ada@acme.com", "--code", "XMAS-7KQ2MP4D");
+  assert.deepEqual(seen[0].body, { orderId: "1001", amount: 15000, email: "ada@acme.com", code: "XMAS-7KQ2MP4D" });
+  assert.match(r.stdout, /Recorded order 1001: ₦15,000\.00/);
+  assert.match(r.stdout, /Credited to campaign bc_1234567890 \(its code was used\)/);
+
+  routes["POST /v1/purchases"] = [200, "application/json", { purchase: p, duplicate: true }];
+  r = await quolle("purchases", "add", "--order", "1001", "--amount", "15000", "--email", "ada@acme.com");
+  assert.match(r.stdout, /already recorded\. Nothing changed/);
+
+  r = await quolle("purchases", "add", "--order", "1001", "--amount", "15000");
+  assert.equal(r.code, 1, "needs a buyer");
+
+  r = await quolle("purchases", "ls", "--campaign", "bc_1", "--limit", "5");
+  assert.equal(seen[0].line, "GET /v1/purchases?campaignId=bc_1&limit=5");
+  assert.match(r.stdout, /1001\s+ada@acme.com\s+₦15,000\.00\s+bc_12345 by code/);
+  assert.match(r.stdout, /More: --after p1/);
+
+  r = await quolle("purchases", "refund", "1001", "--yes");
+  assert.equal(seen[0].line, "POST /v1/purchases/1001/refund");
+  assert.match(r.stdout, /Order 1001 marked refunded/);
+});
+
+test("campaigns take an offer and show what they earned", async () => {
+  routes = {
+    "POST /v1/broadcasts/preflight": [200, "application/json", { ok: true, issues: [] }],
+    "POST /v1/broadcasts/preview": [200, "application/json", { recipientCount: 2 }],
+    "POST /v1/broadcasts": [201, "application/json", { id: "bc_1", status: "sending", recipientCount: 2 }],
+    "GET /v1/broadcasts/bc_1": [200, "application/json", {
+      id: "bc_1", subject: "Gift", status: "sent", stats: { delivered: 2 },
+      offer: { id: "of_1", name: "Xmas", description: "15% off", kind: "generated" },
+      revenue: { purchases: 1, buyers: 1, revenue: [{ currency: "NGN", amount: 15000 }], byCode: 1, byClick: 0, refunded: 0, conversionRate: 50, windowDays: 7 },
+    }],
+  };
+  let r = await quolle("campaigns", "send", "--list", "l1", "--from", "a@acme.com", "--subject", "Gift", "--html", "<p>Hi</p>", "--offer", "of_1", "--yes");
+  assert.match(r.stderr, /no \{\{offerCode\}\}/);
+  assert.equal(seen.at(-1).body.offerId, "of_1");
+
+  r = await quolle("campaigns", "send", "--list", "l1", "--from", "a@acme.com", "--subject", "Gift", "--html", "<p>{{ offerCode }}</p>", "--offer", "of_1", "--yes");
+  assert.doesNotMatch(r.stderr, /offerCode/);
+
+  r = await quolle("campaigns", "get", "bc_1");
+  assert.match(r.stdout, /Offer\s+Xmas · 15% off/);
+  assert.match(r.stdout, /Revenue\s+₦15,000\.00 · 1 order, 1 buyer, 50% of delivered/);
+
+  r = await quolle("campaigns", "edit", "bc_1", "--clear", "offer");
+  assert.deepEqual(seen[0].body, { offerId: null });
+});
